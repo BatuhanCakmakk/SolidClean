@@ -133,6 +133,12 @@ function Row({ finding: f, checked, open, onToggle, onOpen, onReveal, onIgnore }
             {(f.runningApps.length > 0 || f.blocked) && (
               <span className="dot-warn" title={f.blocked ?? t.appsRunning(f.runningApps.join(", "))} />
             )}
+            {/* Seçilemeyen satırın nedeni listede görünsün; nasıl yapılacağı açılınca yazıyor. */}
+            {manual && (
+              <span className="rec-manual" title={f.manual ?? undefined}>
+                {t.manualOnly}
+              </span>
+            )}
           </span>
           <span className="rec-path" title={f.location}>
             {f.location}

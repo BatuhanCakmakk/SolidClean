@@ -21,12 +21,16 @@ import {
 import { categoryColor } from "./categories";
 import { AboutDialog } from "./components/AboutDialog";
 import { CleanupDialog } from "./components/CleanupDialog";
+import { HistoryPanel } from "./components/HistoryPanel";
+import { OpenIcon } from "./components/icons";
+import { LargestFiles } from "./components/LargestFiles";
+import { ContextMenu, overlayOpen, type MenuItem } from "./components/Menu";
 import { MoreMenu } from "./components/MoreMenu";
 import { Recommendations, selectedBytes } from "./components/Recommendations";
 import { HATCH, tileLabel, Treemap, type Tile } from "./components/Treemap";
 import { UninstallDialog } from "./components/UninstallDialog";
 import { formatBytes, formatCount, formatDate, formatPercent, formatSeconds, joinPath } from "./format";
-import { LANGUAGES, lang, locale, setLanguage, t, type LanguageCode } from "./i18n";
+import { lang, t } from "./i18n";
 
 type Phase = "idle" | "scanning" | "done";
 type Tab = "recommendations" | "largest" | "history";
@@ -58,6 +62,18 @@ function volumeFor(locations: Locations | null, path: string): Volume | undefine
   return locations?.volumes.find((v) => lower.startsWith(v.root.toLowerCase()));
 }
 
+const volumeLabel = (v: Volume) => `${v.label || t.localDisk} (${v.root.slice(0, 2)}) · ${t.freeOf(formatBytes(v.free))}`;
+
+/** `path`, `target`'ın kendisi ya da içinde mi? (büyük/küçük harf duyarsız) */
+function within(path: string, target: string): boolean {
+  const p = path.toLowerCase();
+  const tg = target.toLowerCase().replace(/\\$/, "");
+  return p === tg || p.startsWith(tg + "\\");
+}
+
+const typing = (el: EventTarget | null) =>
+  el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement;
+
 const defaultSelection = (findings: Finding[]) =>
   new Set(findings.filter((f) => f.safety === "safe" && !f.manual).map((f) => f.id));
 
@@ -69,8 +85,8 @@ export default function App() {
   const [summary, setSummary] = useState<ScanSummary | null>(null);
   const [nav, setNav] = useState<Crumb[]>([]);
   const [tree, setTree] = useState<TreeResponse | null>(null);
-  const [largest, setLargest] = useState<FileEntry[]>([]);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [findings, setFindings] = useState<Finding[] | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [cleaning, setCleaning] = useState(false);
@@ -151,14 +167,40 @@ export default function App() {
     };
   }, [phase, nav, summary, findings]);
 
+  // Backspace, Alt+Sol ve farenin geri tuşu bir üst klasöre çıkar. Açık menü ya da pencere varken,
+  // ya da bir alana yazılırken çalışmaz.
   useEffect(() => {
-    if (phase === "done") api.largestFiles(25).then(setLargest).catch((e) => setError(String(e)));
-  }, [phase, summary]);
+    const goUp = () => setNav((prev) => (prev.length ? prev.slice(0, -1) : prev));
+    const onKey = (e: KeyboardEvent) => {
+      if (overlayOpen() || typing(e.target)) return;
+      if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
+        e.preventDefault();
+        goUp();
+      }
+    };
+    const onMouse = (e: MouseEvent) => {
+      if (e.button === 3 && !overlayOpen()) {
+        e.preventDefault();
+        goUp();
+      }
+    };
+    // WebView'in kendi sağ tık menüsü (Yenile, Yazdır…) uygulamada anlamsız; yerine kendi menülerimiz var.
+    const onContext = (e: MouseEvent) => {
+      if (import.meta.env.PROD && !typing(e.target)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mouseup", onMouse);
+    document.addEventListener("contextmenu", onContext);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mouseup", onMouse);
+      document.removeEventListener("contextmenu", onContext);
+    };
+  }, []);
 
   const startScan = async () => {
     setError(null);
     setTree(null);
-    setLargest([]);
     setSummary(null);
     setProgress(null);
     setFocus(null);
@@ -175,6 +217,8 @@ export default function App() {
   };
 
   const reveal = useCallback((path: string) => api.reveal(path).catch((e) => setError(String(e))), []);
+  const copyPath = (path: string) => navigator.clipboard.writeText(path).catch((e) => setError(String(e)));
+  const ignore = (id: string) => setIgnored((prev) => (prev.includes(id) ? prev : [...prev, id]));
 
   const toggle = (id: string) =>
     setSelected((prev) => {
@@ -202,6 +246,11 @@ export default function App() {
   const used = volume ? volume.total - volume.free : 0;
   const isVolumeRoot = !!volume && root.toLowerCase() === volume.root.toLowerCase();
   const systemVolume = locations ? volumeFor(locations, locations.systemDrive) : undefined;
+  // "Bu taramanın dışında" kartı seçili konuma değil, taranmış konuma göre hesaplanır.
+  const scannedVolume = summary ? volumeFor(locations, summary.rootPath) : undefined;
+  const scannedUsed = scannedVolume ? scannedVolume.total - scannedVolume.free : 0;
+  const scannedDrive = !!summary && /^[a-z]:\\?$/i.test(summary.rootPath);
+  const outside = summary && scannedVolume ? Math.max(0, scannedUsed - summary.alloc) : null;
 
   // "Bunu bir daha önerme" denenler listede, toplamlarda ve temizlikte yer almaz.
   const visible = useMemo(() => findings?.filter((f) => !ignored.includes(f.id)) ?? null, [findings, ignored]);
@@ -229,6 +278,36 @@ export default function App() {
     const names = node.kind === "small" || node.kind === "rest" ? tile.names.slice(0, -1) : tile.names;
     setFocus({ ...node, label: tileLabel(node), path: joinPath(tree.fullPath, names) });
   };
+
+  const tileMenu = (tile: Tile, x: number, y: number) => {
+    if (!tree) return;
+    const { node } = tile;
+    const grouped = node.kind === "small" || node.kind === "rest";
+    const path = joinPath(tree.fullPath, grouped ? tile.names.slice(0, -1) : tile.names);
+    const items: MenuItem[] = [];
+    if (node.kind === "dir" && tile.path.length > 0 && node.childCount > 0) items.push({ label: t.open, onSelect: () => openTile(tile) });
+    items.push({ label: t.showInExplorer, onSelect: () => reveal(path) });
+    items.push({ label: t.copyPath, onSelect: () => copyPath(path) });
+    if (node.kind === "dir" && inAppRoot(path, locations?.appRoots ?? [])) {
+      items.push({ label: t.uninstall, onSelect: () => setUninstall({ ...node, label: tileLabel(node), path }) });
+    }
+    // Gizleme öneri kimliğiyle yapılır; kutu yalnızca tek bir önerinin kapsamındaysa sunulur.
+    const matches = node.cleanup && !grouped ? (visible ?? []).filter((f) => f.targets.some((p) => within(path, p))) : [];
+    if (matches.length === 1) {
+      items.push({ label: `${t.ignore}: ${matches[0].name}`, separated: true, onSelect: () => ignore(matches[0].id) });
+    }
+    setMenu({ x, y, items });
+  };
+
+  const fileMenu = (file: FileEntry, x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: t.showInExplorer, onSelect: () => reveal(file.path) },
+        { label: t.copyPath, onSelect: () => copyPath(file.path) },
+      ],
+    });
 
   const current: Focus | null = tree
     ? { ...tree.node, label: nav.length ? tree.node.name : tree.fullPath, path: tree.fullPath }
@@ -264,25 +343,15 @@ export default function App() {
           </div>
         </div>
         <div className="topbar-actions">
-          <label className="lang-picker" title={t.language}>
-            <span aria-hidden="true">&#xE774;</span>
-            <select
-              aria-label={t.language}
-              value={lang}
-              disabled={phase === "scanning" || cleaning}
-              onChange={(e) => setLanguage(e.target.value as LanguageCode)}
-            >
-              {LANGUAGES.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <select value={root} disabled={phase === "scanning" || !locations} onChange={(e) => setRoot(e.target.value)}>
+          <select
+            aria-label={t.scanLocation}
+            value={root}
+            disabled={phase === "scanning" || !locations}
+            onChange={(e) => setRoot(e.target.value)}
+          >
             {locations?.volumes.map((v) => (
               <option key={v.root} value={v.root}>
-                {`${v.label || t.localDisk} (${v.root.slice(0, 2)}) · ${t.freeOf(formatBytes(v.free))}`}
+                {volumeLabel(v)}
               </option>
             ))}
             {locations && <option value={locations.home}>{`${t.home} (${locations.home})`}</option>}
@@ -296,7 +365,11 @@ export default function App() {
               {phase === "done" ? t.rescan : t.scan}
             </button>
           )}
-          <MoreMenu onAbout={() => setAbout(true)} onSupport={() => api.openLink("support").catch((e) => setError(String(e)))} />
+          <MoreMenu
+            onAbout={() => setAbout(true)}
+            onSupport={() => api.openLink("support").catch((e) => setError(String(e)))}
+            languageLocked={phase === "scanning" || cleaning}
+          />
         </div>
       </header>
 
@@ -337,8 +410,15 @@ export default function App() {
         />
         <Stat
           label={t.notScanned}
-          value={summary && volume ? formatBytes(Math.max(0, used - summary.alloc)) : "—"}
-          sub={summary ? (/^[a-z]:\\?$/i.test(summary.rootPath) ? t.notScannedSubDrive : t.notScannedSub) : ""}
+          value={outside !== null ? formatBytes(outside) : "—"}
+          sub={summary ? (scannedDrive ? t.notScannedSubDrive : t.notScannedSub) : ""}
+          info={
+            summary && outside !== null
+              ? scannedDrive
+                ? t.notScannedInfoDrive(formatBytes(scannedUsed), formatBytes(summary.alloc), formatCount(summary.errors))
+                : t.notScannedInfoFolder(formatBytes(summary.alloc), formatBytes(outside))
+              : undefined
+          }
         />
       </section>
 
@@ -398,10 +478,17 @@ export default function App() {
                 <Logo size={44} />
                 <h3>{t.emptyTitle}</h3>
                 <p>{t.emptyBody}</p>
+                <button className="btn primary large" onClick={startScan} disabled={!root}>
+                  {t.startScan}
+                </button>
+                <span className="empty-target">
+                  {volume && isVolumeRoot ? volumeLabel(volume) : locations ? `${t.home} (${root})` : " "}
+                </span>
+                <span className="empty-hint">{t.emptyOther}</span>
               </div>
             )}
             {phase === "scanning" && <ScanningView progress={progress} expected={isVolumeRoot ? used : 0} />}
-            {phase === "done" && tree && <Treemap root={tree.node} onOpen={openTile} onHover={hoverTile} />}
+            {phase === "done" && tree && <Treemap root={tree.node} onOpen={openTile} onHover={hoverTile} onMenu={tileMenu} />}
           </div>
           {phase === "done" && (focus ?? current) && (
             <FocusBar
@@ -429,7 +516,7 @@ export default function App() {
             </button>
           </div>
           {tab === "history" ? (
-            <HistoryList entries={history} />
+            <HistoryPanel entries={history} />
           ) : phase !== "done" ? (
             <p className="side-empty muted">{t.idleHint}</p>
           ) : tab === "recommendations" ? (
@@ -438,46 +525,25 @@ export default function App() {
               hidden={hiddenFindings}
               selected={chosen}
               onToggle={toggle}
-              onIgnore={(id) => setIgnored((prev) => (prev.includes(id) ? prev : [...prev, id]))}
+              onIgnore={ignore}
               onRestore={(id) => setIgnored((prev) => prev.filter((x) => x !== id))}
               onSelectSafe={() => visible && setSelected(defaultSelection(visible))}
               onClean={() => setCleaning(true)}
               onReveal={reveal}
             />
           ) : (
-            <ul className="largest">
-              {largest.map((f) => (
-                <li key={f.path}>
-                  <button
-                    className="file-row"
-                    onClick={() =>
-                      setFocus({ ...f, label: f.name, kind: "file", flags: 0, files: 1, dirs: 0, cleanup: null })
-                    }
-                    onDoubleClick={() => reveal(f.path)}
-                    title={f.path}
-                  >
-                    <i style={{ background: categoryColor(f.category) }} />
-                    <span className="file-text">
-                      <span className="file-name">{f.name}</span>
-                      <span className="file-path">{f.path.slice(0, f.path.length - f.name.length - 1)}</span>
-                    </span>
-                    <span className="file-size">{formatBytes(f.alloc)}</span>
-                  </button>
-                  <button
-                    className="file-open"
-                    onClick={() => reveal(f.path)}
-                    title={t.showInExplorer}
-                    aria-label={`${t.showInExplorer}: ${f.name}`}
-                  >
-                    <OpenIcon />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <LargestFiles
+              scan={summary}
+              onError={setError}
+              onSelect={(f) => setFocus({ ...f, label: f.name, kind: "file", flags: 0, files: 1, dirs: 0, cleanup: null })}
+              onReveal={reveal}
+              onMenu={fileMenu}
+            />
           )}
         </aside>
       </main>
 
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {cleaning && visible && (
         <CleanupDialog findings={visible.filter((f) => chosen.has(f.id))} onClose={finishCleanup} />
       )}
@@ -487,40 +553,20 @@ export default function App() {
   );
 }
 
-function HistoryList({ entries }: { entries: HistoryEntry[] }) {
-  if (entries.length === 0) return <p className="side-empty muted">{t.noHistory}</p>;
-  return (
-    <ul className="history">
-      {entries.map((e) => (
-        <li key={e.time}>
-          <div className="history-head">
-            <span>{new Date(e.time).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })}</span>
-            <span className="history-total">
-              {e.freed > 0 && <span className="gain">{t.freedNow(formatBytes(e.freed))}</span>}
-              {e.recycled > 0 && <span>{t.movedToBin(formatBytes(e.recycled))}</span>}
-            </span>
-          </div>
-          <div className="history-items">{e.items
-              .filter((o) => o.status !== "skipped")
-              .map((o) => o.name)
-              .join(", ")}</div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function Stat({
   label,
   value,
   sub,
   dot,
+  info,
   children,
 }: {
   label: string;
   value: string;
   sub: React.ReactNode;
   dot?: Safety;
+  /** Doluysa başlığın yanında bir "?" çıkar; üzerine gelince ya da odaklanınca bu açıklama görünür. */
+  info?: string;
   children?: React.ReactNode;
 }) {
   return (
@@ -528,6 +574,16 @@ function Stat({
       <div className="stat-label">
         {dot && <i className="stat-dot" style={{ background: HATCH[dot].border }} />}
         {label}
+        {info && (
+          <span className="info">
+            <button className="info-toggle" aria-label={t.whatIsThis} aria-describedby="stat-info">
+              ?
+            </button>
+            <span className="info-pop" role="tooltip" id="stat-info">
+              {info}
+            </span>
+          </span>
+        )}
       </div>
       <div className="stat-value">{value}</div>
       <div className="stat-sub">{sub || " "}</div>
@@ -662,14 +718,6 @@ function writeIgnored(ids: string[]) {
   } catch {
     // Depolama kapalıysa liste yalnızca bu oturumda geçerli.
   }
-}
-
-function OpenIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M6 3.5H4A1.5 1.5 0 0 0 2.5 5v7A1.5 1.5 0 0 0 4 13.5h7a1.5 1.5 0 0 0 1.5-1.5v-2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
 }
 
 function KindIcon({ kind }: { kind: NodeKind }) {

@@ -129,12 +129,19 @@ export interface FileEntry {
   modified: number;
 }
 
+/** "En büyük dosyalar" süzgeci; en büyük N seçilmeden önce uygulanır. */
+export interface FileFilter {
+  category?: Category;
+  /** Bu andan (Unix ms) sonra değiştirilmemiş dosyalar. */
+  modifiedBefore?: number;
+}
+
 const tauriApi = {
   locations: () => invoke<Locations>("get_locations"),
   startScan: (root: string) => invoke<void>("start_scan", { root }),
   cancelScan: () => invoke<void>("cancel_scan"),
   tree: (path: number[], depth: number, limit: number) => invoke<TreeResponse>("get_tree", { path, depth, limit }),
-  largestFiles: (limit: number) => invoke<FileEntry[]>("largest_files", { limit }),
+  largestFiles: (limit: number, filter: FileFilter = {}) => invoke<FileEntry[]>("largest_files", { limit, filter }),
   reveal: (path: string) => invoke<void>("reveal", { path }),
   analyze: (lang: string) => invoke<Finding[]>("analyze_cleanup", { lang }),
   runCleanup: (ids: string[], mode: CleanupMode, lang: string) =>
@@ -143,6 +150,8 @@ const tauriApi = {
   appsForFolder: (path: string) => invoke<AppInfo[]>("apps_for_folder", { path }),
   /** Windows Ayarlar > Yüklü uygulamalar; kaldırma orada yapılır. */
   openInstalledApps: () => invoke<void>("open_installed_apps"),
+  /** Geri Dönüşüm Kutusu'nu açar; taşınan öğeler oradan geri yüklenir. */
+  openRecycleBin: () => invoke<void>("open_recycle_bin"),
   /** Buy Me a Coffee sayfasını tarayıcıda açar. */
   openLink: (link: "support" | "source") => invoke<void>("open_link", { link }),
   /** Her öneri temizlenmeye başlarken kimliğiyle çağrılır. */

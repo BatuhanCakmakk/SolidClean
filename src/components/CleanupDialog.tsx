@@ -155,14 +155,34 @@ function Running({ findings, started }: { findings: Finding[]; started: string[]
 function Done({ outcomes, onClose }: { outcomes: Outcome[]; onClose: () => void }) {
   const freed = outcomes.filter((o) => !o.recycled).reduce((sum, o) => sum + o.freed, 0);
   const moved = outcomes.filter((o) => o.recycled).reduce((sum, o) => sum + o.freed, 0);
+  const [binError, setBinError] = useState<string | null>(null);
   return (
     <>
       <h2>{t.doneTitle}</h2>
-      <div className="cleanup-result">
-        {freed > 0 && <strong className="gain">{t.freedNow(formatBytes(freed))}</strong>}
-        {moved > 0 && <strong>{t.movedToBin(formatBytes(moved))}</strong>}
-        {freed === 0 && moved === 0 && <strong>{t.nothingDone}</strong>}
-        {moved > 0 && <p className="muted">{t.movedHint}</p>}
+      <div className={`cleanup-result ${freed + moved > 0 ? "success" : ""}`}>
+        {freed + moved > 0 && (
+          <span className="result-check" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24">
+              <path d="M5 12.5 10 17.5 19 7" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        )}
+        <div className="result-text">
+          {freed > 0 && <strong className="result-amount gain">{t.freedNow(formatBytes(freed))}</strong>}
+          {moved > 0 && <strong className={freed > 0 ? "" : "result-amount"}>{t.movedToBin(formatBytes(moved))}</strong>}
+          {freed === 0 && moved === 0 && <strong>{t.nothingDone}</strong>}
+          {moved > 0 && <p className="muted">{t.restoreHint}</p>}
+          {moved > 0 && <p className="muted">{t.movedHint}</p>}
+          {moved > 0 && (
+            <button
+              className="btn small with-icon"
+              onClick={() => api.openRecycleBin().catch((e) => setBinError(String(e)))}
+            >
+              {t.openRecycleBin}
+            </button>
+          )}
+          {binError && <p className="warn">{binError}</p>}
+        </div>
       </div>
       <ul className="cleanup-list">
         {outcomes.map((o) => (

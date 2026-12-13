@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../api";
 import { swatch, useDarkMode } from "../categories";
 import { formatBytes, formatCount } from "../format";
@@ -96,7 +96,15 @@ function hatch(ctx: CanvasRenderingContext2D, r: Rect, radius: number, color: st
   ctx.restore();
 }
 
-function draw(ctx: CanvasRenderingContext2D, tiles: Tile[], width: number, height: number, dark: boolean, hovered: Tile | null) {
+function draw(
+  ctx: CanvasRenderingContext2D,
+  tiles: Tile[],
+  width: number,
+  height: number,
+  dark: boolean,
+  hovered: Tile | null,
+  active: Tile | null,
+) {
   const strong = dark ? "#EEECE8" : "#1D1D1F";
   const muted = dark ? "#A19D96" : "#6E6A64";
   ctx.clearRect(0, 0, width, height);
@@ -150,22 +158,60 @@ function draw(ctx: CanvasRenderingContext2D, tiles: Tile[], width: number, heigh
     ctx.strokeStyle = dark ? "#FFFFFF" : "#1D1D1F";
     ctx.stroke();
   }
+  // Klavye odağı: fareyle seçilenden ayırt edilsin diye marka renginde, kutunun biraz dışında.
+  if (active) {
+    roundRect(ctx, inset(active.rect, -1.5), 8);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = dark ? "#5FD3BC" : "#0E7C6B";
+    ctx.stroke();
+  }
+}
+
+const center = (r: Rect) => ({ x: r.x + r.w / 2, y: r.y + r.h / 2 });
+
+/** Ok tuşu yönündeki en yakın kutu; yön ekseninden sapma iki kat cezalandırılır. */
+function neighbor(tiles: Tile[], from: Tile, key: string): Tile | null {
+  const a = center(from.rect);
+  let best: Tile | null = null;
+  let bestScore = Infinity;
+  for (const tile of tiles) {
+    if (tile === from) continue;
+    const b = center(tile.rect);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const [along, across] = key === "ArrowRight" ? [dx, dy] : key === "ArrowLeft" ? [-dx, dy] : key === "ArrowDown" ? [dy, dx] : [-dy, dx];
+    if (along <= 0) continue;
+    const score = along + 2 * Math.abs(across);
+    if (score < bestScore) {
+      bestScore = score;
+      best = tile;
+    }
+  }
+  return best;
 }
 
 interface Props {
   root: TreeNode;
   onOpen: (tile: Tile) => void;
   onHover: (tile: Tile | null) => void;
+  /** Sağ tık ya da menü tuşu; konum pencereye göredir. */
+  onMenu: (tile: Tile, x: number, y: number) => void;
 }
 
-export function Treemap({ root, onOpen, onHover }: Props) {
+export function Treemap({ root, onOpen, onHover, onMenu }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hoveredRef = useRef<Tile | null>(null);
+  /** Klavyeyle seçilen kutu; yalnızca tuval odaktayken çizilir. */
+  const activeRef = useRef<Tile | null>(null);
+  const focusedRef = useRef(false);
+  const pointerDown = useRef(false);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const dark = useDarkMode();
 
   const tiles = useMemo(() => (size.w > 0 && size.h > 0 ? layoutTiles(root, size.w, size.h) : []), [root, size]);
+  // Klavye yalnızca üst seviyedeki kutular arasında gezer; Enter klasörü açar, içi orada görünür.
+  const topTiles = useMemo(() => tiles.filter((tile) => tile.level === 0), [tiles]);
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -179,12 +225,15 @@ export function Treemap({ root, onOpen, onHover }: Props) {
       canvas.height = ph;
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw(ctx, tiles, size.w, size.h, dark, hoveredRef.current);
+    draw(ctx, tiles, size.w, size.h, dark, hoveredRef.current, focusedRef.current ? activeRef.current : null);
   }, [tiles, size, dark]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
+    // İlk ölçüm hemen: pencere arka plandayken gözlemcinin ilk bildirimi gecikebiliyor.
+    const { width, height } = wrap.getBoundingClientRect();
+    setSize({ w: Math.floor(width), h: Math.floor(height) });
     const observer = new ResizeObserver(([entry]) => {
       setSize({ w: Math.floor(entry.contentRect.width), h: Math.floor(entry.contentRect.height) });
     });
@@ -194,8 +243,11 @@ export function Treemap({ root, onOpen, onHover }: Props) {
 
   useEffect(() => {
     hoveredRef.current = null;
+    // Gösterilen klasör ya da boyut değişti: eski kutu artık yok, ilk kutudan devam edilir.
+    const previous = activeRef.current;
+    activeRef.current = previous ? (topTiles.find((tile) => tile.node === previous.node) ?? topTiles[0] ?? null) : null;
     redraw();
-  }, [redraw]);
+  }, [redraw, topTiles]);
 
   // Sonra eklenen (daha derindeki) kutu önceliklidir.
   const hit = (x: number, y: number): Tile | null => {
@@ -218,16 +270,68 @@ export function Treemap({ root, onOpen, onHover }: Props) {
     redraw();
   };
 
+  const setActive = (tile: Tile | null) => {
+    activeRef.current = tile;
+    onHover(tile);
+    redraw();
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    const active = activeRef.current;
+    if (e.key.startsWith("Arrow")) {
+      e.preventDefault();
+      if (!active) setActive(topTiles[0] ?? null);
+      else {
+        const next = neighbor(topTiles, active, e.key);
+        if (next) setActive(next);
+      }
+    } else if ((e.key === "Enter" || e.key === " ") && active) {
+      e.preventDefault();
+      onOpen(active);
+    } else if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && active) {
+      e.preventDefault();
+      const bounds = e.currentTarget.getBoundingClientRect();
+      const c = center(active.rect);
+      onMenu(active, bounds.left + c.x, bounds.top + c.y);
+    }
+  };
+
   return (
     <div className="treemap" ref={wrapRef}>
       <canvas
         ref={canvasRef}
+        tabIndex={0}
+        role="img"
+        aria-label={t.treemapLabel}
         style={{ width: size.w, height: size.h, cursor: hoveredRef.current?.node.kind === "dir" ? "pointer" : "default" }}
         onMouseMove={(e) => setHovered(pointer(e))}
         onMouseLeave={() => setHovered(null)}
         onClick={(e) => {
           const tile = pointer(e);
           if (tile) onOpen(tile);
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const tile = pointer(e);
+          if (tile) onMenu(tile, e.clientX, e.clientY);
+        }}
+        // Fareyle tıklayınca da odak gelir; çerçeve yalnızca klavyeyle gelindiğinde görünür.
+        onMouseDown={() => (pointerDown.current = true)}
+        onFocus={() => {
+          if (pointerDown.current) return;
+          focusedRef.current = true;
+          activeRef.current ??= topTiles[0] ?? null;
+          if (activeRef.current) onHover(activeRef.current);
+          redraw();
+        }}
+        onBlur={() => {
+          pointerDown.current = false;
+          focusedRef.current = false;
+          redraw();
+        }}
+        onKeyDown={(e) => {
+          focusedRef.current = true;
+          onKeyDown(e);
         }}
       />
     </div>

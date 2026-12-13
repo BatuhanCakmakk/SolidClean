@@ -262,6 +262,14 @@
           tr: { h: "ÖNCE GÜVENLİK", p: "Silinenler Geri Dönüşüm Kutusu'na gider. Açık uygulamaların dosyaları atlanır; Windows'a ve kişisel klasörlerinize dokunulmaz." },
           en: { h: "SAFETY FIRST", p: "Removed items go to the Recycle Bin. Files of open apps are skipped, and Windows and your personal folders are never touched." },
         },
+        find: {
+          tr: { h: "UNUTULAN DOSYALARI BULUN", p: "En büyük dosyaları türe ve yaşa göre süzün. Yıllardır dokunmadığınız büyük dosyalar hemen ortaya çıkar." },
+          en: { h: "FIND FORGOTTEN FILES", p: "Filter your largest files by type and age. Big files you haven't touched in years show up right away." },
+        },
+        history: {
+          tr: { h: "NE KAZANDIĞINIZI GÖRÜN", p: "Her temizlik kaydedilir. Zaman içinde ne kadar yer açtığınızı tek bir grafikte izleyin." },
+          en: { h: "SEE WHAT YOU GAINED", p: "Every cleanup is recorded. Follow how much space you've reclaimed over time in a single chart." },
+        },
         apps: {
           tr: { h: "UYGULAMALARI DOĞRU YOLDAN KALDIRIN", p: "Her uygulamanın kapladığı yeri görün. SolidClean klasör silmek yerine sizi Windows'un kendi kaldırma sayfasına yönlendirir." },
           en: { h: "REMOVE APPS THE RIGHT WAY", p: "See how much space each app takes. Instead of deleting folders, SolidClean sends you to Windows' own Installed apps page." },
@@ -284,6 +292,8 @@
         map: { layout: "top", drive: "home", hover: [0.2, 0.28] },
         explain: { layout: "right", drive: "home", expand: "claude" },
         safety: { layout: "top", drive: "home", clean: true },
+        find: { layout: "left", drive: "home", tab: "largest", age: "1y" },
+        history: { layout: "right", drive: "home", tab: "history", query: "demo=history", chart: 0.83 },
         apps: { layout: "left", drive: "drive", hover: [0.6, 0.35], uninstall: true },
         theme: { layout: "top", drive: "home", split: true },
       };
@@ -337,7 +347,7 @@
         const frame = document.createElement("iframe");
         frame.width = appW;
         frame.height = appH;
-        frame.src = `/?lang=${uiLang}&theme=${dark ? "dark" : "light"}`;
+        frame.src = `/?lang=${uiLang}&theme=${dark ? "dark" : "light"}${slide.query ? `&${slide.query}` : ""}`;
         if (dark) frame.className = "dark";
         viewport.appendChild(frame);
         return frame;
@@ -420,6 +430,25 @@
         if (slide.clean) {
           doc.querySelector(".rec-actions .btn.primary").click();
           await until(() => doc.querySelector(".modal.cleanup"));
+        }
+        if (slide.tab) {
+          const tabs = { recommendations: 0, largest: 1, history: 2 };
+          doc.querySelectorAll('.side [role="tab"], [role="tablist"] [role="tab"]')[tabs[slide.tab]].click();
+          await sleep(300);
+        }
+        if (slide.age) {
+          const select = await until(() => doc.querySelectorAll(".largest-panel .filters select")[1]);
+          const setter = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, "value").set;
+          setter.call(select, slide.age);
+          select.dispatchEvent(new win.Event("change", { bubbles: true }));
+          await sleep(400);
+        }
+        if (slide.chart) {
+          const chart = await until(() => doc.querySelector(".history-chart svg") && doc.querySelector(".history-chart"));
+          const box = chart.getBoundingClientRect();
+          chart.dispatchEvent(new win.MouseEvent("mousemove", { bubbles: true, clientX: box.left + box.width * slide.chart, clientY: box.top + box.height / 2 }));
+          await until(() => doc.querySelector(".chart-tip"));
+          await sleep(200);
         }
         if (slide.uninstall) {
           const button = await until(() => doc.querySelector(".focus .btn.small:not(.with-icon)"));

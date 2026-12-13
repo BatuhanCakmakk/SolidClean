@@ -8,7 +8,7 @@
 #   ./scripts/store-screenshots.ps1 -Art
 # Slaytlar store/screenshots/index.html, logolar store/art/index.html içinde tanımlı.
 param(
-  [string[]]$Slides = @('hero', 'map', 'explain', 'safety', 'apps', 'theme'),
+  [string[]]$Slides = @('hero', 'map', 'explain', 'safety', 'find', 'history', 'apps', 'theme'),
   [string[]]$Langs = @('tr', 'en'),
   [switch]$Art,
   [string]$Server = 'http://localhost:1420'

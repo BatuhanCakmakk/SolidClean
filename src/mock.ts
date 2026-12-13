@@ -130,7 +130,8 @@ function build(spec: Spec, index: number, inherited: Safety | null = null): Mock
     alloc,
     files: isFile ? 1 : all.reduce((s, c) => s + c.files, 0) + 40,
     dirs: isFile ? 0 : all.reduce((s, c) => s + c.dirs + (c.kind === "dir" ? 1 : 0), 0),
-    modified: Date.now() - (seq++ % 40) * 86_400_000,
+    // Son üç yıla dağılsın: "1 yıldır değişmemiş" süzgeci sahte veride de bir şey bulsun.
+    modified: Date.now() - ((seq++ * 37) % 1100) * 86_400_000,
     index,
     childCount: all.length,
     cleanup,
@@ -300,8 +301,35 @@ function filesOf(node: MockNode, path: string, out: FileEntry[]) {
   }
 }
 
+/** `?demo=history`: mağaza görseli için birkaç aya yayılmış örnek temizlik geçmişi (en yenisi önce). */
+function demoHistory(): HistoryEntry[] {
+  const DAY = 86_400_000;
+  const HOUR = 3_600_000;
+  // [kaç gün önce, saat kayması, öneriler, GB, Geri Dönüşüm Kutusu'na mı]
+  const runs: [number, number, string[], number, boolean][] = [
+    [9, 2, ["user-temp", "browser-chrome", "update-cache"], 4.1, true],
+    [31, 5, ["claude-temp", "codex-sessions"], 2.6, true],
+    [58, 1, ["gradle-cache", "vscode-cache"], 3.4, false],
+    [87, 7, ["ollama-models"], 6.2, true],
+    [119, 3, ["windows-temp", "user-temp"], 1.3, true],
+    [151, 6, ["browser-chrome", "old-downloads"], 3.8, true],
+  ];
+  return runs.map(([days, hours, ids, gb, recycled]) => {
+    const items: Outcome[] = FINDINGS.filter((f) => ids.includes(f.id)).map((f) => ({
+      id: f.id,
+      name: f.name,
+      status: "done",
+      freed: (gb * GB) / ids.length,
+      recycled,
+      failedItems: 0,
+      message: null,
+    }));
+    return { time: Date.now() - days * DAY - hours * HOUR, mode: recycled ? "recycle" : "permanent", freed: recycled ? 0 : gb * GB, recycled: recycled ? gb * GB : 0, items };
+  });
+}
+
 let onCleanupProgress: ((id: string) => void) | null = null;
-const history: HistoryEntry[] = [];
+const history: HistoryEntry[] = new URLSearchParams(location.search).get("demo") === "history" ? demoHistory() : [];
 let onProgress: ((p: ScanProgress) => void) | null = null;
 let onDone: ((s: ScanSummary) => void) | null = null;
 
@@ -338,10 +366,13 @@ export const mockApi: Api = {
     }
     return { fullPath: names.reduce(join, root.name), node: view(node, depth) };
   },
-  largestFiles: async (limit) => {
+  largestFiles: async (limit, filter = {}) => {
     const out: FileEntry[] = [];
     filesOf(root, root.name, out);
-    return out.sort((a, b) => b.alloc - a.alloc).slice(0, limit);
+    return out
+      .filter((f) => (!filter.category || f.category === filter.category) && (!filter.modifiedBefore || (f.modified > 0 && f.modified < filter.modifiedBefore)))
+      .sort((a, b) => b.alloc - a.alloc)
+      .slice(0, limit);
   },
   reveal: async () => {},
   analyze: () => new Promise((resolve) => setTimeout(() => resolve(FINDINGS), 700)),
@@ -380,6 +411,7 @@ export const mockApi: Api = {
     return [];
   },
   openInstalledApps: async () => {},
+  openRecycleBin: async () => {},
   openLink: async (link) => {
     const url = link === "support" ? "https://buymeacoffee.com/batuhancakmak" : "https://github.com/BatuhanCakmakk/SolidClean";
     window.open(url, "_blank", "noopener");

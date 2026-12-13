@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::category::{self, Category};
 use crate::cleanup::Safety;
@@ -175,26 +175,43 @@ pub fn subtree(result: &ScanResult, path: &[u32], depth: u8, limit: usize, marks
     Some((full, view))
 }
 
-pub fn largest_files(result: &ScanResult, limit: usize) -> Vec<FileEntry> {
+/// "En büyük dosyalar" süzgeci. Boş alanlar süzmez. Süzgeç en büyük N seçilmeden önce
+/// uygulanır; böylece seçilen türden ya da yaştan N dosya gelir, ilk N'in içinden kalanlar değil.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFilter {
+    pub category: Option<Category>,
+    /// Bu andan (Unix ms) sonra değiştirilmemiş dosyalar.
+    pub modified_before: Option<i64>,
+}
+
+impl FileFilter {
+    fn accepts(&self, category: Category, modified: i64) -> bool {
+        self.category.is_none_or(|c| c == category) && self.modified_before.is_none_or(|t| modified > 0 && modified < t)
+    }
+}
+
+pub fn largest_files(result: &ScanResult, limit: usize, filter: &FileFilter) -> Vec<FileEntry> {
     let (category, level) = category::for_path(&result.root_path);
     let mut path = result.root_path.trim_end_matches('\\').to_string();
     let mut heap = BinaryHeap::new();
     let mut found = Vec::new();
-    collect_files(&result.root, category, level, &mut path, limit, &mut heap, &mut found);
+    let mut walk = Walk { limit, filter, heap: &mut heap, found: &mut found };
+    collect_files(&result.root, category, level, &mut path, &mut walk);
     let mut out: Vec<FileEntry> = heap.into_iter().filter_map(|Reverse((_, i))| found[i].take()).collect();
-    out.sort_unstable_by(|a, b| b.alloc.cmp(&a.alloc));
+    out.sort_unstable_by_key(|f| Reverse(f.alloc));
     out
 }
 
-fn collect_files(
-    node: &Node,
-    category: Category,
-    level: usize,
-    path: &mut String,
+/// `collect_files` özyinelemesinde taşınan durum.
+struct Walk<'a> {
     limit: usize,
-    heap: &mut BinaryHeap<Reverse<(u64, usize)>>,
-    found: &mut Vec<Option<FileEntry>>,
-) {
+    filter: &'a FileFilter,
+    heap: &'a mut BinaryHeap<Reverse<(u64, usize)>>,
+    found: &'a mut Vec<Option<FileEntry>>,
+}
+
+fn collect_files(node: &Node, category: Category, level: usize, path: &mut String, walk: &mut Walk) {
     for child in &node.children {
         let child_cat = child_category(child, category, level + 1);
         // Windows'un kendi dosyaları (hiberfil.sys, pagefile.sys, C:\Windows...) haritada kalır ama
@@ -204,19 +221,23 @@ fn collect_files(
         }
         match child.kind {
             Kind::File => {
-                let threshold = if heap.len() < limit { 0 } else { heap.peek().map_or(0, |r| r.0 .0) };
+                let modified = unix_ms(child.modified);
+                if !walk.filter.accepts(child_cat, modified) {
+                    continue;
+                }
+                let threshold = if walk.heap.len() < walk.limit { 0 } else { walk.heap.peek().map_or(0, |r| r.0 .0) };
                 if child.alloc > threshold {
-                    found.push(Some(FileEntry {
+                    walk.found.push(Some(FileEntry {
                         name: child.name.to_string(),
                         path: format!("{path}\\{}", child.name),
                         size: child.size,
                         alloc: child.alloc,
                         category: child_cat,
-                        modified: unix_ms(child.modified),
+                        modified,
                     }));
-                    heap.push(Reverse((child.alloc, found.len() - 1)));
-                    if heap.len() > limit {
-                        heap.pop();
+                    walk.heap.push(Reverse((child.alloc, walk.found.len() - 1)));
+                    if walk.heap.len() > walk.limit {
+                        walk.heap.pop();
                     }
                 }
             }
@@ -224,10 +245,84 @@ fn collect_files(
                 let len = path.len();
                 path.push('\\');
                 path.push_str(&child.name);
-                collect_files(child, child_cat, level + 1, path, limit, heap, found);
+                collect_files(child, child_cat, level + 1, path, walk);
                 path.truncate(len);
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FILETIME karşılığı verilen Unix ms.
+    fn filetime(ms: i64) -> u64 {
+        ((ms + 11_644_473_600_000) * 10_000) as u64
+    }
+
+    fn file(name: &str, alloc: u64, modified_ms: i64) -> Node {
+        Node {
+            name: name.into(),
+            kind: Kind::File,
+            flags: 0,
+            size: alloc,
+            alloc,
+            files: 1,
+            dirs: 0,
+            modified: filetime(modified_ms),
+            children: Vec::new(),
+        }
+    }
+
+    fn result(children: Vec<Node>) -> ScanResult {
+        let root = Node {
+            name: "demo".into(),
+            kind: Kind::Dir,
+            flags: 0,
+            size: 0,
+            alloc: 0,
+            files: children.len() as u64,
+            dirs: 0,
+            modified: 0,
+            children,
+        };
+        ScanResult { root_path: r"D:\demo".into(), root, elapsed_ms: 0, errors: 0, cancelled: false }
+    }
+
+    fn names(files: Vec<FileEntry>) -> Vec<String> {
+        files.into_iter().map(|f| f.name).collect()
+    }
+
+    const YEAR: i64 = 365 * 24 * 3600 * 1000;
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn sample() -> ScanResult {
+        result(vec![
+            file("big.mkv", 900, NOW),
+            file("old.iso", 500, NOW - 2 * YEAR),
+            file("old.zip", 300, NOW - 2 * YEAR),
+            file("new.zip", 200, NOW),
+            file("tiny.iso", 100, NOW - 3 * YEAR),
+        ])
+    }
+
+    #[test]
+    fn filter_applies_before_top_n() {
+        let r = sample();
+        // Süzgeçsiz ilk ikide hiç arşiv yok; süzgeç yine de iki arşiv döndürmeli.
+        assert_eq!(names(largest_files(&r, 2, &FileFilter::default())), ["big.mkv", "old.iso"]);
+        let archives = FileFilter { category: Some(Category::Archive), modified_before: None };
+        assert_eq!(names(largest_files(&r, 2, &archives)), ["old.iso", "old.zip"]);
+    }
+
+    #[test]
+    fn age_filter_uses_modified_time() {
+        let r = sample();
+        let old = FileFilter { category: None, modified_before: Some(NOW - YEAR) };
+        assert_eq!(names(largest_files(&r, 10, &old)), ["old.iso", "old.zip", "tiny.iso"]);
+        let old_archives = FileFilter { category: Some(Category::Archive), modified_before: Some(NOW - YEAR) };
+        assert_eq!(names(largest_files(&r, 1, &old_archives)), ["old.iso"]);
     }
 }

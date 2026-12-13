@@ -249,9 +249,19 @@ fn open_link(link: Link) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn largest_files(state: State<'_, AppState>, limit: usize) -> Result<Vec<view::FileEntry>, String> {
+fn largest_files(
+    state: State<'_, AppState>,
+    limit: usize,
+    filter: Option<view::FileFilter>,
+) -> Result<Vec<view::FileEntry>, String> {
     let result = current_result(&state)?;
-    Ok(view::largest_files(&result, limit.clamp(1, 200)))
+    Ok(view::largest_files(&result, limit.clamp(1, 200), &filter.unwrap_or_default()))
+}
+
+/// Geri Dönüşüm Kutusu'nu Explorer'da açar; taşınan öğeler oradan geri yüklenir.
+#[tauri::command]
+fn open_recycle_bin() -> Result<(), String> {
+    apps::shell_open("shell:RecycleBinFolder")
 }
 
 /// Dosyayı Explorer'da seçili olarak açar.
@@ -283,6 +293,7 @@ pub fn run() {
             get_history,
             apps_for_folder,
             open_installed_apps,
+            open_recycle_bin,
             open_link
         ])
         .run(tauri::generate_context!())

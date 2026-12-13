@@ -104,8 +104,10 @@ Partner Center'a bu sırayla yükleyin:
 | 2 | `02-map.png` | NE YER KAPLIYOR, BİR BAKIŞTA / EVERY GIGABYTE AT A GLANCE |
 | 3 | `03-explain.png` | NEYİ SİLDİĞİNİZİ BİLİN / KNOW WHAT YOU DELETE |
 | 4 | `04-safety.png` | ÖNCE GÜVENLİK / SAFETY FIRST |
-| 5 | `05-apps.png` | UYGULAMALARI DOĞRU YOLDAN KALDIRIN / REMOVE APPS THE RIGHT WAY |
-| 6 | `06-theme.png` | GECE YA DA GÜNDÜZ / DAY OR NIGHT |
+| 5 | `05-find.png` | UNUTULAN DOSYALARI BULUN / FIND FORGOTTEN FILES |
+| 6 | `06-history.png` | NE KAZANDIĞINIZI GÖRÜN / SEE WHAT YOU GAINED |
+| 7 | `07-apps.png` | UYGULAMALARI DOĞRU YOLDAN KALDIRIN / REMOVE APPS THE RIGHT WAY |
+| 8 | `08-theme.png` | GECE YA DA GÜNDÜZ / DAY OR NIGHT |
 
 Her görselin "açıklama" alanına başlığı yazın. Görseller sahte veriyle (`src/mock.ts`) üretilir,
 kişisel dosya adı içermez. Yeniden üretmek için:
