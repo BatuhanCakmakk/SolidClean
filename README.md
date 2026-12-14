@@ -9,7 +9,7 @@ Windows için disk alanı analiz ve temizlik aracı. Ücretsiz, GPL-3.0-or-later
 Diller: English, Türkçe, Deutsch, Français, Español, Português (Brasil), Italiano, Русский,
 日本語, 简体中文.
 
-> Durum: [Microsoft Store'da yayında](https://apps.microsoft.com/detail/9PJ5DDBNRMMF) (0.1.1). Seçilen öneriler onaydan sonra
+> Durum: [Microsoft Store'da yayında](https://apps.microsoft.com/detail/9PJ5DDBNRMMF) (0.1.2). Seçilen öneriler onaydan sonra
 > varsayılan olarak Geri Dönüşüm Kutusu'na taşınır; kalıcı silme ayrıca seçilmelidir.
 > Yönetici gerektiren temizlikler (ör. Windows Update önbelleği, Windows.old) yalnızca
 > ölçülür; nasıl yapılacağı Windows Ayarlar'ından gösterilir. Uygulama yönetici izni istemez.
